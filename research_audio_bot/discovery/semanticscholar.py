@@ -42,9 +42,16 @@ class SemanticScholarClient:
         if not query:
             raise SemanticScholarError("Enter a search query.")
 
+        # Pull a wider page when re-ranking by citations so "popular" is meaningful.
+        fetch_limit = filters.limit
+        if filters.sort == "citationCount":
+            fetch_limit = min(max(filters.limit * 4, 40), 100)
+        else:
+            fetch_limit = min(max(filters.limit, 1), 100)
+
         params: dict[str, Any] = {
             "query": query,
-            "limit": min(max(filters.limit, 1), 100),
+            "limit": fetch_limit,
             "fields": PAPER_FIELDS,
         }
 
@@ -63,17 +70,9 @@ class SemanticScholarClient:
         if filters.open_access_only:
             params["openAccessPdf"] = ""
 
-        if filters.sort == "citationCount":
-            params["sort"] = "citationCount:desc"
-            endpoint = "/paper/search/bulk"
-            try:
-                data = self._get(endpoint, params)
-            except SemanticScholarError:
-                params.pop("sort", None)
-                data = self._get("/paper/search", params)
-        else:
-            data = self._get("/paper/search", params)
-
+        # Relevance search supports `limit` cleanly; bulk can return huge pages.
+        # For "popular", fetch a bounded relevance page then re-rank by citations.
+        data = self._get("/paper/search", params)
         raw_papers = data.get("data") or data.get("papers") or []
         papers = [self._to_paper(item) for item in raw_papers if item.get("paperId")]
 
@@ -84,26 +83,37 @@ class SemanticScholarClient:
             papers = [p for p in papers if p.is_open_access or p.open_access_pdf_url]
 
         if filters.sort == "citationCount":
-            papers.sort(key=lambda p: p.citation_count, reverse=True)
+            papers.sort(key=lambda p: (p.citation_count, p.influential_citation_count), reverse=True)
 
-        return papers
+        return papers[: filters.limit]
 
     def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
-        try:
-            response = self._client.get(path, params=params)
-        except httpx.HTTPError as exc:
-            raise SemanticScholarError(f"Network error talking to Semantic Scholar: {exc}") from exc
+        import time
 
-        if response.status_code == 429:
-            raise SemanticScholarError(
-                "Semantic Scholar rate limit hit. Wait a minute or add a free API key."
-            )
-        if response.status_code >= 400:
-            detail = response.text[:300]
-            raise SemanticScholarError(
-                f"Semantic Scholar error {response.status_code}: {detail}"
-            )
-        return response.json()
+        last_error: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                response = self._client.get(path, params=params)
+            except httpx.HTTPError as exc:
+                raise SemanticScholarError(
+                    f"Network error talking to Semantic Scholar: {exc}"
+                ) from exc
+
+            if response.status_code == 429:
+                last_error = SemanticScholarError(
+                    "Semantic Scholar rate limit hit. Wait a minute or add a free API key."
+                )
+                time.sleep(1.5 * (attempt + 1))
+                continue
+            if response.status_code >= 400:
+                detail = response.text[:300]
+                raise SemanticScholarError(
+                    f"Semantic Scholar error {response.status_code}: {detail}"
+                )
+            return response.json()
+
+        assert last_error is not None
+        raise last_error
 
     @staticmethod
     def _to_paper(item: dict[str, Any]) -> Paper:
