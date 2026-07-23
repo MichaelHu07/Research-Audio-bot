@@ -4,6 +4,12 @@ from typing import Any, Optional
 
 import httpx
 
+from research_audio_bot.discovery.hot_score import (
+    compute_hot_score,
+    hot_window_start,
+    parse_publication_date,
+    rank_by_hot_score,
+)
 from research_audio_bot.models import Paper, SearchFilters
 
 BASE_URL = "https://api.openalex.org"
@@ -60,27 +66,11 @@ class OpenAlexClient:
         if not query:
             raise OpenAlexError("Enter a search query.")
 
-        # Enrich query with field hint when selected
-        search_q = query
-        if filters.fields_of_study:
-            hint = FIELD_HINTS.get(filters.fields_of_study[0], filters.fields_of_study[0])
-            search_q = f"{query} {hint}"
+        if filters.sort == "hot":
+            return self._search_hot(filters)
 
-        filter_parts: list[str] = ["type:article"]
-        if filters.year_from and filters.year_to:
-            filter_parts.append(f"from_publication_date:{filters.year_from}-01-01")
-            filter_parts.append(f"to_publication_date:{filters.year_to}-12-31")
-        elif filters.year_from:
-            filter_parts.append(f"from_publication_date:{filters.year_from}-01-01")
-        elif filters.year_to:
-            filter_parts.append(f"to_publication_date:{filters.year_to}-12-31")
-
-        if filters.min_citations > 0:
-            filter_parts.append(f"cited_by_count:>{filters.min_citations - 1}")
-
-        if filters.open_access_only:
-            filter_parts.append("is_oa:true")
-            filter_parts.append("has_oa_accepted_or_published_version:true")
+        search_q = self._search_query(filters)
+        filter_parts = self._base_filters(filters, hot_window=False)
 
         params: dict[str, Any] = {
             "search": search_q,
@@ -91,7 +81,6 @@ class OpenAlexClient:
         if self._api_key:
             params["api_key"] = self._api_key
 
-        # cited_by_count sorts “popular”; relevance is OpenAlex default relevance
         if filters.sort == "citationCount":
             params["sort"] = "cited_by_count:desc"
         else:
@@ -105,6 +94,96 @@ class OpenAlexClient:
             papers = [p for p in papers if p.citation_count >= filters.min_citations]
 
         return papers[: filters.limit]
+
+    def _search_hot(self, filters: SearchFilters) -> list[Paper]:
+        """Dual-query candidate pool + age-normalized hot ranking (last 90 days)."""
+        search_q = self._search_query(filters)
+        filter_parts = self._base_filters(filters, hot_window=True)
+        filter_str = ",".join(filter_parts)
+
+        by_cites = self._fetch_works(
+            search=search_q,
+            filter_str=filter_str,
+            sort="cited_by_count:desc",
+            per_page=50,
+        )
+        by_relevance = self._fetch_works(
+            search=search_q,
+            filter_str=filter_str,
+            sort="relevance_score:desc",
+            per_page=50,
+        )
+
+        merged: dict[str, Paper] = {}
+        for item in by_cites + by_relevance:
+            paper = self._to_paper(item)
+            if not paper.paper_id:
+                continue
+            if paper.paper_id not in merged:
+                pub = parse_publication_date(paper.publication_date, year=paper.year)
+                paper.hot_score = compute_hot_score(
+                    publication_date=pub,
+                    cited_by_count=paper.citation_count,
+                    counts_by_year=paper.counts_by_year,
+                )
+                merged[paper.paper_id] = paper
+
+        papers = list(merged.values())
+        if filters.min_citations > 0:
+            papers = [p for p in papers if p.citation_count >= filters.min_citations]
+
+        return rank_by_hot_score(papers)[: filters.limit]
+
+    def _search_query(self, filters: SearchFilters) -> str:
+        query = (filters.query or "").strip()
+        if filters.fields_of_study:
+            hint = FIELD_HINTS.get(filters.fields_of_study[0], filters.fields_of_study[0])
+            return f"{query} {hint}"
+        return query
+
+    def _base_filters(self, filters: SearchFilters, *, hot_window: bool) -> list[str]:
+        filter_parts: list[str] = ["type:article"]
+
+        if hot_window:
+            start = hot_window_start().isoformat()
+            filter_parts.append(f"from_publication_date:{start}")
+        else:
+            if filters.year_from and filters.year_to:
+                filter_parts.append(f"from_publication_date:{filters.year_from}-01-01")
+                filter_parts.append(f"to_publication_date:{filters.year_to}-12-31")
+            elif filters.year_from:
+                filter_parts.append(f"from_publication_date:{filters.year_from}-01-01")
+            elif filters.year_to:
+                filter_parts.append(f"to_publication_date:{filters.year_to}-12-31")
+
+        if filters.min_citations > 0:
+            filter_parts.append(f"cited_by_count:>{filters.min_citations - 1}")
+
+        if filters.open_access_only:
+            filter_parts.append("is_oa:true")
+            filter_parts.append("has_oa_accepted_or_published_version:true")
+
+        return filter_parts
+
+    def _fetch_works(
+        self,
+        *,
+        search: str,
+        filter_str: str,
+        sort: str,
+        per_page: int,
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "search": search,
+            "filter": filter_str,
+            "sort": sort,
+            "per_page": per_page,
+            "mailto": self._mailto,
+        }
+        if self._api_key:
+            params["api_key"] = self._api_key
+        data = self._get("/works", params)
+        return list(data.get("results") or [])
 
     def _get(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -150,6 +229,7 @@ class OpenAlexClient:
         landing = primary.get("landing_page_url") or item.get("doi") or openalex_id
 
         year = item.get("publication_year")
+        pub_date = item.get("publication_date")
         topics = item.get("topics") or []
         fields = []
         for topic in topics[:3]:
@@ -157,11 +237,19 @@ class OpenAlexClient:
             if name:
                 fields.append(name)
 
+        counts = item.get("counts_by_year") or []
+        counts_by_year = [
+            {"year": row.get("year"), "cited_by_count": row.get("cited_by_count")}
+            for row in counts
+            if isinstance(row, dict)
+        ]
+
         return Paper(
             paper_id=paper_id or openalex_id,
             title=(item.get("display_name") or "Untitled").strip(),
             abstract=abstract,
             year=int(year) if year else None,
+            publication_date=str(pub_date) if pub_date else None,
             citation_count=int(item.get("cited_by_count") or 0),
             influential_citation_count=0,
             authors=authors,
@@ -170,6 +258,7 @@ class OpenAlexClient:
             url=landing,
             open_access_pdf_url=pdf_url,
             is_open_access=bool(oa.get("is_oa") or pdf_url),
+            counts_by_year=counts_by_year,
         )
 
 

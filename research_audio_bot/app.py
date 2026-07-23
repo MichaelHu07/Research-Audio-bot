@@ -9,7 +9,13 @@ from typing import Optional
 import flet as ft
 import flet_audio as fa
 
-from research_audio_bot.discovery import OpenAlexClient, OpenAlexError, SemanticScholarClient, SemanticScholarError
+from research_audio_bot.discovery import (
+    HOT_WINDOW_DAYS,
+    OpenAlexClient,
+    OpenAlexError,
+    SemanticScholarClient,
+    SemanticScholarError,
+)
 from research_audio_bot.ingest import IngestError, ingest_paper
 from research_audio_bot.models import Paper, SearchFilters, Verbosity, VERBOSITY_LABELS
 from research_audio_bot.settings import (
@@ -63,12 +69,20 @@ def build_app(page: ft.Page) -> None:
     oa_only = ft.Switch(label="Open access only", value=settings.open_access_only)
     sort_dd = ft.Dropdown(
         label="Sort",
-        width=180,
+        width=220,
         value="citationCount",
         options=[
             ft.dropdown.Option(key="citationCount", text="Most cited"),
             ft.dropdown.Option(key="relevance", text="Relevance"),
+            ft.dropdown.Option(key="hot", text="Hot (trending, ~90d)"),
         ],
+        on_select=lambda e: _on_sort_change(),
+    )
+    hot_hint = ft.Text(
+        "",
+        size=11,
+        color=ft.Colors.TEAL_800,
+        visible=False,
     )
     field_dd = ft.Dropdown(
         label="Field of study",
@@ -193,6 +207,19 @@ def build_app(page: ft.Page) -> None:
             voice_dd.value = LANGUAGE_VOICES[lang]
             page.update()
 
+    def _on_sort_change(_: ft.ControlEvent | None = None) -> None:
+        is_hot = (sort_dd.value or "") == "hot"
+        hot_hint.value = (
+            f"Hot ignores Year from/to and ranks papers from the last {HOT_WINDOW_DAYS} days "
+            "by citation attention relative to age."
+            if is_hot
+            else ""
+        )
+        hot_hint.visible = is_hot
+        year_from.disabled = is_hot
+        year_to.disabled = is_hot
+        page.update()
+
     def persist_ui_settings() -> AppSettings:
         s = load_settings()
         s.gemini_api_key = (gemini_key.value or "").strip()
@@ -280,7 +307,9 @@ def build_app(page: ft.Page) -> None:
                 s = persist_ui_settings()
                 source = (s.discovery_source or "openalex").lower()
                 label = "OpenAlex" if source == "openalex" else "Semantic Scholar"
-                set_status(f"Searching {label}…", working=True)
+                sort_mode = sort_dd.value or "citationCount"
+                mode_label = "hot/trending" if sort_mode == "hot" else "papers"
+                set_status(f"Searching {label} ({mode_label})…", working=True)
                 filters = SearchFilters(
                     query=(query_field.value or "").strip(),
                     year_from=s.year_from,
@@ -289,7 +318,7 @@ def build_app(page: ft.Page) -> None:
                     min_citations=s.min_citations,
                     open_access_only=s.open_access_only,
                     limit=25,
-                    sort=sort_dd.value or "citationCount",
+                    sort=sort_mode,
                 )
                 if source == "semanticscholar":
                     with SemanticScholarClient(api_key=s.semantic_scholar_api_key) as client:
@@ -307,7 +336,8 @@ def build_app(page: ft.Page) -> None:
                 selected_meta.value = ""
                 coverage_chip.value = ""
                 rebuild_results()
-                set_status(f"Found {len(found)} papers via {label}.", working=False)
+                suffix = " (ranked by hot score)" if sort_mode == "hot" else ""
+                set_status(f"Found {len(found)} papers via {label}{suffix}.", working=False)
             except (OpenAlexError, SemanticScholarError) as exc:
                 set_status(str(exc), working=False)
             except Exception as exc:
@@ -467,6 +497,7 @@ def build_app(page: ft.Page) -> None:
                 ft.Text("Find popular papers", size=18, weight=ft.FontWeight.BOLD),
                 ft.Row([query_field], spacing=8),
                 filters_row,
+                hot_hint,
                 ft.Container(
                     content=results_list,
                     expand=True,
@@ -597,6 +628,7 @@ def build_app(page: ft.Page) -> None:
         )
     )
     rebuild_results()
+    _on_sort_change()
     page.update()
 
 

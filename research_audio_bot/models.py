@@ -24,6 +24,7 @@ class Paper:
     title: str
     abstract: Optional[str] = None
     year: Optional[int] = None
+    publication_date: Optional[str] = None
     citation_count: int = 0
     influential_citation_count: int = 0
     authors: list[str] = field(default_factory=list)
@@ -32,6 +33,8 @@ class Paper:
     url: Optional[str] = None
     open_access_pdf_url: Optional[str] = None
     is_open_access: bool = False
+    hot_score: Optional[float] = None
+    counts_by_year: list[dict] = field(default_factory=list)
 
     @property
     def author_line(self) -> str:
@@ -44,9 +47,13 @@ class Paper:
     @property
     def display_meta(self) -> str:
         bits = []
-        if self.year:
+        if self.publication_date:
+            bits.append(self.publication_date[:10])
+        elif self.year:
             bits.append(str(self.year))
         bits.append(f"{self.citation_count} cites")
+        if self.hot_score is not None:
+            bits.append(f"Hot {self.hot_score:.2f}")
         if self.is_open_access:
             bits.append("OA")
         if self.venue:
@@ -70,7 +77,7 @@ class SearchFilters:
     min_citations: int = 0
     open_access_only: bool = False
     limit: int = 20
-    sort: str = "citationCount"  # citationCount | relevance
+    sort: str = "citationCount"  # citationCount | relevance | hot
 
 
 @dataclass
