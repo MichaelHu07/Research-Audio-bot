@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import threading
 from typing import Optional
 
 import flet as ft
@@ -54,7 +53,27 @@ def build_app(page: ft.Page) -> None:
     busy = {"value": False}
 
     status = ft.Text("Ready. Search for popular papers to begin.", size=13, color=ft.Colors.BLUE_GREY_700)
-    progress = ft.ProgressBar(visible=False, color=ft.Colors.TEAL_700)
+    progress = ft.ProgressBar(
+        value=0,
+        bar_height=5,
+        color=ft.Colors.TEAL_700,
+        bgcolor=ft.Colors.BLUE_GREY_100,
+    )
+    progress_ring = ft.ProgressRing(
+        width=18,
+        height=18,
+        stroke_width=2.5,
+        color=ft.Colors.TEAL_700,
+        visible=False,
+    )
+    action_spinner = ft.ProgressRing(
+        width=20,
+        height=20,
+        stroke_width=2.5,
+        color=ft.Colors.TEAL_700,
+        visible=False,
+    )
+    activity_label = ft.Text("", size=12, color=ft.Colors.TEAL_800, visible=False)
 
     # --- Search controls ---
     query_field = ft.TextField(
@@ -189,17 +208,80 @@ def build_app(page: ft.Page) -> None:
         ],
     )
 
-    def set_status(msg: str, *, working: bool = False) -> None:
+    def set_status(msg: str, *, working: bool | None = None) -> None:
         status.value = msg
-        progress.visible = working
+        if working is True:
+            progress.value = None
+            progress_ring.visible = True
+            activity_label.visible = True
+            action_spinner.visible = True
+            if not activity_label.value:
+                activity_label.value = "Working…"
+        elif working is False:
+            progress.value = 0
+            progress_ring.visible = False
+            activity_label.visible = False
+            # Keep the inline action spinner until set_busy(False) restores buttons.
+            if not busy["value"]:
+                action_spinner.visible = False
         page.update()
 
-    def set_busy(flag: bool) -> None:
+    def set_busy(flag: bool, *, activity: str = "") -> None:
         busy["value"] = flag
-        search_btn.disabled = flag
-        generate_btn.disabled = flag
-        narrate_btn.disabled = flag
+
+        if flag:
+            activity_label.value = activity or "Working…"
+            activity_label.visible = True
+            progress_ring.visible = True
+            action_spinner.visible = True
+            progress.value = None
+            # Keep the active button enabled briefly so Material splash can play;
+            # busy["value"] still blocks double-submits.
+            if activity.startswith("Search"):
+                search_btn.text = "Searching…"
+                search_btn.icon = ft.Icons.HOURGLASS_TOP
+                search_btn.scale = 0.97
+                generate_btn.disabled = True
+                narrate_btn.disabled = True
+            elif activity.startswith("Generat") or activity.startswith("Fetch"):
+                generate_btn.text = "Generating…"
+                generate_btn.icon = ft.Icons.HOURGLASS_TOP
+                generate_btn.scale = 0.97
+                search_btn.disabled = True
+                narrate_btn.disabled = True
+            elif activity.startswith("Narrat") or activity.startswith("Synth"):
+                narrate_btn.text = "Narrating…"
+                narrate_btn.icon = ft.Icons.HOURGLASS_TOP
+                narrate_btn.scale = 0.97
+                search_btn.disabled = True
+                generate_btn.disabled = True
+            else:
+                search_btn.disabled = True
+                generate_btn.disabled = True
+                narrate_btn.disabled = True
+        else:
+            activity_label.value = ""
+            activity_label.visible = False
+            progress_ring.visible = False
+            action_spinner.visible = False
+            progress.value = 0
+            search_btn.disabled = False
+            generate_btn.disabled = False
+            narrate_btn.disabled = False
+            search_btn.text = "Search"
+            search_btn.icon = ft.Icons.SEARCH
+            search_btn.scale = 1
+            generate_btn.text = "Generate summary"
+            generate_btn.icon = ft.Icons.AUTO_AWESOME
+            generate_btn.scale = 1
+            narrate_btn.text = "Narrate"
+            narrate_btn.icon = ft.Icons.RECORD_VOICE_OVER
+            narrate_btn.scale = 1
         page.update()
+
+    def run_in_background(worker) -> None:
+        """Flet 0.86+ requires page.run_thread so UI updates from workers apply."""
+        page.run_thread(worker)
 
     def _sync_voice_for_language() -> None:
         lang = language_dd.value or "English"
@@ -297,19 +379,22 @@ def build_app(page: ft.Page) -> None:
             )
             results_list.controls.append(tile)
 
-    def run_search() -> None:
+    def run_search(_: ft.ControlEvent | None = None) -> None:
         if busy["value"]:
             return
 
+        source = (load_settings().discovery_source or "openalex").lower()
+        label = "OpenAlex" if source == "openalex" else "Semantic Scholar"
+        sort_mode = sort_dd.value or "citationCount"
+        mode_label = "hot/trending" if sort_mode == "hot" else "papers"
+        set_busy(True, activity="Searching…")
+        set_status(f"Searching {label} ({mode_label})…", working=True)
+
         def work() -> None:
-            set_busy(True)
             try:
                 s = persist_ui_settings()
-                source = (s.discovery_source or "openalex").lower()
-                label = "OpenAlex" if source == "openalex" else "Semantic Scholar"
-                sort_mode = sort_dd.value or "citationCount"
-                mode_label = "hot/trending" if sort_mode == "hot" else "papers"
-                set_status(f"Searching {label} ({mode_label})…", working=True)
+                src = (s.discovery_source or "openalex").lower()
+                src_label = "OpenAlex" if src == "openalex" else "Semantic Scholar"
                 filters = SearchFilters(
                     query=(query_field.value or "").strip(),
                     year_from=s.year_from,
@@ -318,9 +403,9 @@ def build_app(page: ft.Page) -> None:
                     min_citations=s.min_citations,
                     open_access_only=s.open_access_only,
                     limit=25,
-                    sort=sort_mode,
+                    sort=sort_dd.value or "citationCount",
                 )
-                if source == "semanticscholar":
+                if src == "semanticscholar":
                     with SemanticScholarClient(api_key=s.semantic_scholar_api_key) as client:
                         found = client.search(filters)
                 else:
@@ -336,8 +421,8 @@ def build_app(page: ft.Page) -> None:
                 selected_meta.value = ""
                 coverage_chip.value = ""
                 rebuild_results()
-                suffix = " (ranked by hot score)" if sort_mode == "hot" else ""
-                set_status(f"Found {len(found)} papers via {label}{suffix}.", working=False)
+                suffix = " (ranked by hot score)" if filters.sort == "hot" else ""
+                set_status(f"Found {len(found)} papers via {src_label}{suffix}.", working=False)
             except (OpenAlexError, SemanticScholarError) as exc:
                 set_status(str(exc), working=False)
             except Exception as exc:
@@ -345,9 +430,9 @@ def build_app(page: ft.Page) -> None:
             finally:
                 set_busy(False)
 
-        threading.Thread(target=work, daemon=True).start()
+        run_in_background(work)
 
-    def run_generate() -> None:
+    def run_generate(_: ft.ControlEvent | None = None) -> None:
         paper = selected["paper"]
         if not paper:
             set_status("Select a paper first.")
@@ -355,8 +440,10 @@ def build_app(page: ft.Page) -> None:
         if busy["value"]:
             return
 
+        set_busy(True, activity="Generating…")
+        set_status("Fetching paper text…", working=True)
+
         def work() -> None:
-            set_busy(True)
             try:
                 s = persist_ui_settings()
                 set_status("Fetching paper text…", working=True)
@@ -367,6 +454,8 @@ def build_app(page: ft.Page) -> None:
                 page.update()
 
                 set_status("Generating summary with Gemini…", working=True)
+                activity_label.value = "Generating…"
+                page.update()
                 verbosity = Verbosity(s.verbosity)
                 result = summarize_paper(
                     ingested,
@@ -388,9 +477,9 @@ def build_app(page: ft.Page) -> None:
             finally:
                 set_busy(False)
 
-        threading.Thread(target=work, daemon=True).start()
+        run_in_background(work)
 
-    def run_narrate() -> None:
+    def run_narrate(_: ft.ControlEvent | None = None) -> None:
         paper = selected["paper"]
         text = (summary_box.value or "").strip()
         if not paper:
@@ -402,9 +491,10 @@ def build_app(page: ft.Page) -> None:
         if busy["value"]:
             return
 
+        set_busy(True, activity="Narrating…")
+        set_status("Synthesizing audio with edge-tts…", working=True)
+
         def work() -> None:
-            set_busy(True)
-            set_status("Synthesizing audio with edge-tts…", working=True)
             try:
                 s = persist_ui_settings()
                 from research_audio_bot.models import SummaryResult
@@ -429,7 +519,7 @@ def build_app(page: ft.Page) -> None:
             finally:
                 set_busy(False)
 
-        threading.Thread(target=work, daemon=True).start()
+        run_in_background(work)
 
     async def play_audio(_: ft.ControlEvent | None = None) -> None:
         if not current_audio["path"]:
@@ -468,13 +558,19 @@ def build_app(page: ft.Page) -> None:
         persist_ui_settings()
         set_status("Settings saved.")
 
-    search_btn = ft.ElevatedButton("Search", icon=ft.Icons.SEARCH, on_click=lambda e: run_search())
+    search_btn = ft.ElevatedButton(
+        "Search",
+        icon=ft.Icons.SEARCH,
+        on_click=lambda e: run_search(),
+        animate_scale=ft.Animation(120, ft.AnimationCurve.EASE_OUT),
+    )
     generate_btn = ft.ElevatedButton(
         "Generate summary",
         icon=ft.Icons.AUTO_AWESOME,
         on_click=lambda e: run_generate(),
         bgcolor=ft.Colors.TEAL_700,
         color=ft.Colors.WHITE,
+        animate_scale=ft.Animation(120, ft.AnimationCurve.EASE_OUT),
     )
     narrate_btn = ft.ElevatedButton(
         "Narrate",
@@ -482,6 +578,7 @@ def build_app(page: ft.Page) -> None:
         on_click=lambda e: run_narrate(),
         bgcolor=ft.Colors.INDIGO_700,
         color=ft.Colors.WHITE,
+        animate_scale=ft.Animation(120, ft.AnimationCurve.EASE_OUT),
     )
 
     filters_row = ft.Row(
@@ -530,7 +627,15 @@ def build_app(page: ft.Page) -> None:
                     wrap=True,
                     spacing=10,
                 ),
-                ft.Row([generate_btn, narrate_btn], spacing=10),
+                ft.Row(
+                    [
+                        generate_btn,
+                        narrate_btn,
+                        action_spinner,
+                    ],
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
                 summary_box,
                 ft.Row(
                     [
@@ -616,7 +721,21 @@ def build_app(page: ft.Page) -> None:
                     ),
                     ft.Container(content=tabs, expand=True),
                     ft.Container(
-                        content=ft.Column([progress, status], spacing=4),
+                        content=ft.Column(
+                            [
+                                progress,
+                                ft.Row(
+                                    [
+                                        progress_ring,
+                                        activity_label,
+                                        ft.Container(content=status, expand=True),
+                                    ],
+                                    spacing=10,
+                                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                                ),
+                            ],
+                            spacing=6,
+                        ),
                         padding=ft.Padding.symmetric(horizontal=16, vertical=10),
                         bgcolor=ft.Colors.GREY_100,
                     ),
