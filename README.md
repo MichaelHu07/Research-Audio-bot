@@ -45,7 +45,7 @@ python -m research_audio_bot
 
 ## Notes
 
-- **Gemini** free tier covers Flash models (default `gemini-2.5-flash`). One long summary/day is well within free quotas. Free-tier prompts may be used to improve Google’s products.  
+- **Gemini** free tier covers Flash models (default `gemini-3.6-flash`). One long summary/day is well within free quotas. Free-tier prompts may be used to improve Google’s products.  
 - **OpenAlex** is the default search source: free key → about **1,000 searches/day**. Semantic Scholar’s anonymous limit is shared/global and often 429s quickly — use it only with a key, or stick to OpenAlex.  
 - Paywalled papers: summary uses the **abstract** only (labeled in the UI). Prefer **Open access only** for deeper narrations.  
 - `edge-tts` uses Microsoft’s public TTS endpoint (no key).  

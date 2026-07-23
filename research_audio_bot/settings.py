@@ -50,7 +50,7 @@ class AppSettings:
     openalex_api_key: str = ""
     semantic_scholar_api_key: str = ""  # optional fallback
     unpaywall_email: str = "research-audio-bot@localhost"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.6-flash"
     language: str = "English"
     voice: str = "en-US-JennyNeural"
     verbosity: str = Verbosity.STANDARD.value

@@ -15,7 +15,7 @@ def summarize_paper(
     api_key: str,
     language: str,
     verbosity: Verbosity,
-    model: str = "gemini-2.0-flash",
+    model: str = "gemini-3.6-flash",
     use_cache: bool = True,
 ) -> SummaryResult:
     if not api_key.strip():

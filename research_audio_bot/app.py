@@ -554,7 +554,7 @@ def build_app(page: ft.Page) -> None:
                 ft.Text("Settings", size=18, weight=ft.FontWeight.BOLD),
                 ft.Text(
                     "Gemini: free Flash-tier key from aistudio.google.com/apikey "
-                    "(~1 audiobook/day is fine). Model default: gemini-2.5-flash.\n"
+                    "(~1 audiobook/day is fine). Model default: gemini-3.6-flash.\n"
                     "OpenAlex: free key in ~30s at openalex.org/settings/api "
                     "(~1,000 searches/day). Prefer this over Semantic Scholar.",
                     size=12,
