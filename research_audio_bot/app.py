@@ -9,7 +9,7 @@ from typing import Optional
 import flet as ft
 import flet_audio as fa
 
-from research_audio_bot.discovery import SemanticScholarClient, SemanticScholarError
+from research_audio_bot.discovery import OpenAlexClient, OpenAlexError, SemanticScholarClient, SemanticScholarError
 from research_audio_bot.ingest import IngestError, ingest_paper
 from research_audio_bot.models import Paper, SearchFilters, Verbosity, VERBOSITY_LABELS
 from research_audio_bot.settings import (
@@ -146,8 +146,15 @@ def build_app(page: ft.Page) -> None:
         can_reveal_password=True,
         expand=True,
     )
+    openalex_key = ft.TextField(
+        label="OpenAlex API key (recommended — free)",
+        value=settings.openalex_api_key,
+        password=True,
+        can_reveal_password=True,
+        expand=True,
+    )
     s2_key = ft.TextField(
-        label="Semantic Scholar API key (optional)",
+        label="Semantic Scholar API key (optional fallback)",
         value=settings.semantic_scholar_api_key,
         password=True,
         can_reveal_password=True,
@@ -157,6 +164,15 @@ def build_app(page: ft.Page) -> None:
         label="Contact email for PDF fetches",
         value=settings.unpaywall_email,
         expand=True,
+    )
+    source_dd = ft.Dropdown(
+        label="Paper source",
+        width=280,
+        value=settings.discovery_source or "openalex",
+        options=[
+            ft.dropdown.Option(key="openalex", text="OpenAlex (recommended)"),
+            ft.dropdown.Option(key="semanticscholar", text="Semantic Scholar"),
+        ],
     )
 
     def set_status(msg: str, *, working: bool = False) -> None:
@@ -180,8 +196,10 @@ def build_app(page: ft.Page) -> None:
     def persist_ui_settings() -> AppSettings:
         s = load_settings()
         s.gemini_api_key = (gemini_key.value or "").strip()
+        s.openalex_api_key = (openalex_key.value or "").strip()
         s.semantic_scholar_api_key = (s2_key.value or "").strip()
         s.unpaywall_email = (unpaywall_email.value or "").strip() or s.unpaywall_email
+        s.discovery_source = source_dd.value or "openalex"
         s.language = language_dd.value or "English"
         s.voice = voice_dd.value or LANGUAGE_VOICES["English"]
         s.verbosity = verbosity_dd.value or Verbosity.STANDARD.value
@@ -206,6 +224,8 @@ def build_app(page: ft.Page) -> None:
         # Mirror into process env for this session
         if s.gemini_api_key:
             os.environ["GEMINI_API_KEY"] = s.gemini_api_key
+        if s.openalex_api_key:
+            os.environ["OPENALEX_API_KEY"] = s.openalex_api_key
         return s
 
     def select_paper(paper: Paper) -> None:
@@ -256,9 +276,11 @@ def build_app(page: ft.Page) -> None:
 
         def work() -> None:
             set_busy(True)
-            set_status("Searching Semantic Scholar…", working=True)
             try:
                 s = persist_ui_settings()
+                source = (s.discovery_source or "openalex").lower()
+                label = "OpenAlex" if source == "openalex" else "Semantic Scholar"
+                set_status(f"Searching {label}…", working=True)
                 filters = SearchFilters(
                     query=(query_field.value or "").strip(),
                     year_from=s.year_from,
@@ -269,8 +291,15 @@ def build_app(page: ft.Page) -> None:
                     limit=25,
                     sort=sort_dd.value or "citationCount",
                 )
-                with SemanticScholarClient(api_key=s.semantic_scholar_api_key) as client:
-                    found = client.search(filters)
+                if source == "semanticscholar":
+                    with SemanticScholarClient(api_key=s.semantic_scholar_api_key) as client:
+                        found = client.search(filters)
+                else:
+                    with OpenAlexClient(
+                        api_key=s.openalex_api_key,
+                        mailto=s.unpaywall_email,
+                    ) as client:
+                        found = client.search(filters)
                 papers.clear()
                 papers.extend(found)
                 selected["paper"] = None
@@ -278,8 +307,8 @@ def build_app(page: ft.Page) -> None:
                 selected_meta.value = ""
                 coverage_chip.value = ""
                 rebuild_results()
-                set_status(f"Found {len(found)} papers.", working=False)
-            except SemanticScholarError as exc:
+                set_status(f"Found {len(found)} papers via {label}.", working=False)
+            except (OpenAlexError, SemanticScholarError) as exc:
                 set_status(str(exc), working=False)
             except Exception as exc:
                 set_status(f"Search failed: {exc}", working=False)
@@ -493,12 +522,16 @@ def build_app(page: ft.Page) -> None:
             [
                 ft.Text("Settings", size=18, weight=ft.FontWeight.BOLD),
                 ft.Text(
-                    "Get a free Gemini key at aistudio.google.com/apikey. "
-                    "One audiobook per day fits easily in the free tier.",
+                    "Gemini: free Flash-tier key from aistudio.google.com/apikey "
+                    "(~1 audiobook/day is fine). Model default: gemini-2.5-flash.\n"
+                    "OpenAlex: free key in ~30s at openalex.org/settings/api "
+                    "(~1,000 searches/day). Prefer this over Semantic Scholar.",
                     size=12,
                     color=ft.Colors.BLUE_GREY_600,
                 ),
                 gemini_key,
+                openalex_key,
+                source_dd,
                 s2_key,
                 unpaywall_email,
                 ft.ElevatedButton("Save settings", icon=ft.Icons.SAVE, on_click=save_settings_click),

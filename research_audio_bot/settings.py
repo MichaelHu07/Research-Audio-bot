@@ -47,9 +47,10 @@ FIELDS_OF_STUDY = [
 @dataclass
 class AppSettings:
     gemini_api_key: str = ""
-    semantic_scholar_api_key: str = ""
+    openalex_api_key: str = ""
+    semantic_scholar_api_key: str = ""  # optional fallback
     unpaywall_email: str = "research-audio-bot@localhost"
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-2.5-flash"
     language: str = "English"
     voice: str = "en-US-JennyNeural"
     verbosity: str = Verbosity.STANDARD.value
@@ -60,6 +61,7 @@ class AppSettings:
     min_citations: int = 10
     open_access_only: bool = False
     fields_of_study: list[str] = field(default_factory=list)
+    discovery_source: str = "openalex"  # openalex | semanticscholar
 
     def edge_rate(self) -> str:
         pct = self.reading_speed_percent
@@ -97,14 +99,15 @@ def load_settings() -> AppSettings:
     # Env vars win for secrets
     if os.getenv("GEMINI_API_KEY"):
         settings.gemini_api_key = os.environ["GEMINI_API_KEY"]
+    if os.getenv("OPENALEX_API_KEY"):
+        settings.openalex_api_key = os.environ["OPENALEX_API_KEY"]
     if os.getenv("SEMANTIC_SCHOLAR_API_KEY"):
         settings.semantic_scholar_api_key = os.environ["SEMANTIC_SCHOLAR_API_KEY"]
     if os.getenv("UNPAYWALL_EMAIL"):
         settings.unpaywall_email = os.environ["UNPAYWALL_EMAIL"]
+    if os.getenv("GEMINI_MODEL"):
+        settings.gemini_model = os.environ["GEMINI_MODEL"]
 
-    if settings.language in LANGUAGE_VOICES and settings.voice == "en-US-JennyNeural":
-        # Keep stored voice unless user changed language without updating voice
-        pass
     return settings
 
 
